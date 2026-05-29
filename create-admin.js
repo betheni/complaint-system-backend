@@ -20,7 +20,7 @@ async function createUsers() {
     console.log('✓ MongoDB connected successfully');
 
     // ── Admin user ───────────────────────────────────────────────
-    const adminEmail = 'admin@gmail.com';
+    const adminEmail = 'admin@sltmobitel.com';
     let admin = await Admin.findOne({ email: adminEmail });
     if (!admin) {
       admin = await Admin.create({
@@ -35,7 +35,7 @@ async function createUsers() {
     } else {
       console.log('\n✓ Admin user already exists — skipping');
     }
-    console.log('  Email:    admin@gmail.com');
+    console.log('  Email:    admin@sltmobitel.com');
     console.log('  Password: slt123456');
     console.log('  Role:     Admin\n');
 

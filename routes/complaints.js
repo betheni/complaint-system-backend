@@ -1,19 +1,73 @@
 const express = require("express");
 const router = express.Router();
 const Complaint = require("../models/Complaint");
+const { sendComplaintConfirmationEmail } = require("../utils/emailService");
 const PDFDocument = require('pdfkit');
 
+const parseDateInput = (value, endOfDay = false) => {
+  if (!value) return null;
+
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+
+  const match = /^([0-9]{4})-([0-9]{2})-([0-9]{2})$/.exec(trimmed);
+  if (match) {
+    const [, year, month, day] = match;
+    const parsed = new Date(Number(year), Number(month) - 1, Number(day));
+    parsed.setHours(endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0, endOfDay ? 999 : 0);
+    return parsed;
+  }
+
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return null;
+
+  if (endOfDay) {
+    parsed.setHours(23, 59, 59, 999);
+  } else {
+    parsed.setHours(0, 0, 0, 0);
+  }
+
+  return parsed;
+};
+
+// ============= GENERATE UNIQUE CRN =============
+const generateUniqueCRN = async () => {
+  let crn;
+  let exists = true;
+  let attempts = 0;
+  const maxAttempts = 10;
+
+  while (exists && attempts < maxAttempts) {
+    const year = new Date().getFullYear();
+    const randomNum = Math.floor(100000 + Math.random() * 900000);
+    crn = `IAU-${year}-${randomNum}`;
+    
+    const existingComplaint = await Complaint.findOne({ crn });
+    if (!existingComplaint) {
+      exists = false;
+    }
+    attempts++;
+  }
+
+  if (exists) {
+    throw new Error("Failed to generate unique CRN after multiple attempts");
+  }
+
+  return crn;
+};
+
 router.post("/submit", async (req, res) => {
+  let emailSent = false;
+  let emailResult = null;
+
   try {
     console.log("\n========================================");
     console.log("📥 STEP 1: DATA FROM FRONTEND");
     console.log("========================================");
     console.log(JSON.stringify(req.body, null, 2));
 
-    // ================= CRN =================
-    const year = new Date().getFullYear();
-    const randomNum = Math.floor(100000 + Math.random() * 900000);
-    const crn = `IAU-${year}-${randomNum}`;
+    // ================= GENERATE UNIQUE CRN =================
+    const crn = await generateUniqueCRN();
     console.log(`✅ Generated CRN: ${crn}`);
 
     // ================= EXTRACT DATA SECTIONS =================
@@ -38,6 +92,11 @@ router.post("/submit", async (req, res) => {
       validationErrors.push("❌ Reporter category is required");
     }
 
+    // Named submissions require email
+    if (reporter.type === "Named" && !reporter.email?.trim()) {
+      validationErrors.push("❌ Email is required for named complaints");
+    }
+
     // Complaint fields - ALL MUST BE PRESENT
     if (!complaint.category?.trim()) {
       validationErrors.push("❌ Complaint category is required");
@@ -54,20 +113,17 @@ router.post("/submit", async (req, res) => {
     if (!complaint.frequency) {
       validationErrors.push("❌ Frequency is required");
     }
-    if (!complaint.awarenessSource?.trim()) {
-      validationErrors.push("❌ Awareness source is required");
-    }
     if (!complaint.previouslyReported) {
       validationErrors.push("❌ Previously reported indicator is required");
     }
 
     // Subject fields
-    if (!subject.involvesSeniorManagement === undefined) {
+    if (subject.involvesSeniorManagement === undefined) {
       validationErrors.push("❌ Senior management indicator is required");
     }
 
     // Evidence fields
-    if (!evidence.available === undefined) {
+    if (evidence.available === undefined) {
       validationErrors.push("❌ Evidence available indicator is required");
     }
 
@@ -128,21 +184,24 @@ router.post("/submit", async (req, res) => {
 
     console.log(`✅ Valid date converted: ${incidentDate.toISOString()}`);
 
-    // ================= STEP 4: MAP TO SCHEMA =================
+    // ================= STEP 4: MAP TO SCHEMA (FIXED) =================
     console.log("\n========================================");
     console.log("📋 STEP 4: MAPPING TO COMPLAINT SCHEMA");
     console.log("========================================");
 
     const complaintData = {
-      // SECTION 1: REPORTER
+      // SECTION 1: REPORTER (fully mapped)
       submissionType: reporter.type || "Anonymous",
-      reporterCategory: reporter.category || "Public",
+      reporterCategory: reporter.category || "Other",  // ✅ full string like "Employee — SLTS"
       fullName: reporter.name || null,
       email: reporter.email || null,
       telephone: reporter.phone || null,
-      preferredContactMethod: reporter.name ? "Email" : "No Contact",
+      preferredContactMethod: reporter.preferredContactMethod || "No contact preferred",
+      employeeId: reporter.employeeId || null,
+      division: reporter.division || null,
+      designation: reporter.designation || null,
 
-      // SECTION 2: COMPLAINT (WITH CONVERTED DATE)
+      // SECTION 2: COMPLAINT
       complaintCategory: complaint.category,
       description: complaint.description,
       dateOfIncident: incidentDate,
@@ -150,26 +209,25 @@ router.post("/submit", async (req, res) => {
       frequency: complaint.frequency,
       awarenessSource: complaint.awarenessSource,
       previouslyReported: complaint.previouslyReported,
-      previousOutcome: null,
+      previousOutcome: complaint.previousReportDetails || null,
 
-      // SECTION 3: SUBJECT
+      // SECTION 3: SUBJECT (updated fields)
       subjects: [
         {
           name: subject.name || null,
-          role: null,
-          organisation: subject.department || null,
-          relationship: null
-        },
+          role: subject.designation || null,
+          organisation: subject.organisation || null,
+          relationship: subject.relationship || null
+        }
       ],
-      involvesSeniorManagement: subject.involvesSeniorManagement || false,
+      involvesSeniorManagement: subject.involvesSeniorManagement || "No",
       seniorPersonnelNames: subject.seniorManagementInfo || null,
-      escalateToCIABOC: subject.escalatedToCIABOC || false,
+      escalateToCIABOC: subject.involvesSeniorManagement === "Yes",
 
-      // SECTION 4: EVIDENCE
+      // SECTION 4: EVIDENCE (updated)
       evidenceAvailable: evidence.available ? "Yes" : "No",
-      evidenceType: [],
-      attachments: [],
-      witnessNames: null,
+      evidenceType: evidence.type ? evidence.type.split(',') : [],
+      witnessNames: evidence.witnessNames || null,
       additionalEvidenceInfo: evidence.description || null,
 
       // SECTION 5: DECLARATION
@@ -232,21 +290,57 @@ router.post("/submit", async (req, res) => {
       console.log("⚠️  WARNING: Could not verify saved document");
     }
 
+    // ================= STEP 7: SEND EMAIL (IF EMAIL EXISTS) =================
+    console.log("\n========================================");
+    console.log("📧 STEP 7: SENDING EMAIL NOTIFICATION");
+    console.log("========================================");
+
+    const emailAddress = reporter.email ? String(reporter.email).trim() : null;
+    console.log(`📧 Reporter email: ${emailAddress || 'none'}`);
+
+    if (emailAddress) {
+      console.log(`📧 Attempting to send confirmation email...`);
+      emailResult = await sendComplaintConfirmationEmail(
+        emailAddress,
+        crn,
+        reporter.name || "Valued Customer"
+      );
+
+      if (emailResult.success) {
+        emailSent = true;
+        console.log(`✅ Email notification sent successfully`);
+      } else {
+        console.log(`⚠️  Email could not be sent: ${emailResult.message}`);
+        console.log(`   (Complaint still saved, continuing...)`);
+      }
+    } else {
+      console.log("⚠️  No email address provided, skipping email notification");
+    }
+
     // ================= SUCCESS RESPONSE =================
     console.log("\n========================================");
     console.log("✅ SUCCESS: COMPLAINT SUBMITTED");
     console.log("========================================");
     console.log(`CRN: ${crn}`);
+    console.log(`Email Sent: ${emailSent}`);
     console.log(`Timestamp: ${new Date().toISOString()}`);
 
     return res.status(201).json({
       success: true,
       message: "Complaint submitted successfully",
       crn: crn,
+      emailSent: emailSent,
+      emailNotification: {
+        attempted: Boolean(emailAddress),
+        sent: emailSent,
+        to: emailAddress,
+        message: emailResult?.message || (emailAddress ? 'Unknown email status' : 'No email provided')
+      },
       data: {
         crn: crn,
         documentId: savedComplaint._id,
         status: savedComplaint.status,
+        emailSent: emailSent
       }
     });
 
@@ -305,6 +399,69 @@ router.post("/submit", async (req, res) => {
   }
 });
 
+// ============= RESEND EMAIL ENDPOINT =============
+router.post("/resend-email", async (req, res) => {
+  try {
+    const { crn, email } = req.body;
+
+    console.log("\n========================================");
+    console.log("📧 RESEND EMAIL REQUEST");
+    console.log("========================================");
+    console.log(`CRN: ${crn}`);
+    console.log(`Email: ${email}`);
+
+    if (!crn || !email) {
+      return res.status(400).json({
+        success: false,
+        message: "CRN and email are required"
+      });
+    }
+
+    // Find complaint
+    const complaint = await Complaint.findOne({ crn });
+    if (!complaint) {
+      return res.status(404).json({
+        success: false,
+        message: "Complaint not found"
+      });
+    }
+
+    // Resend email
+    const emailResult = await sendComplaintConfirmationEmail(
+      email,
+      crn,
+      complaint.fullName || "Valued Customer"
+    );
+
+    if (emailResult.success) {
+      console.log(`✅ Email resent successfully to ${email}`);
+      return res.status(200).json({
+        success: true,
+        message: "Email sent successfully",
+        data: {
+          crn: crn,
+          email: email,
+          messageId: emailResult.messageId
+        }
+      });
+    } else {
+      console.log(`❌ Failed to resend email: ${emailResult.message}`);
+      return res.status(500).json({
+        success: false,
+        message: emailResult.message
+      });
+    }
+
+  } catch (error) {
+    console.error("❌ Resend email error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to resend email",
+      error: error.message
+    });
+  }
+});
+
 // ============= ADMIN ROUTES =============
 
 // ✅ GET: Admin Dashboard Statistics (LIVE queries)
@@ -347,7 +504,7 @@ router.get('/admin/filter', async (req, res) => {
         break;
       }
       case 'escalated': {
-        filter.involvesSeniorManagement = true;
+        filter.escalateToCIABOC = true;
         break;
       }
       case 'pending': {
@@ -359,13 +516,13 @@ router.get('/admin/filter', async (req, res) => {
         break;
       }
       case 'custom': {
-        if (dateFrom) {
-          const from = new Date(dateFrom);
+        const from = parseDateInput(dateFrom);
+        const to = parseDateInput(dateTo, true);
+
+        if (from) {
           filter.submittedAt = { $gte: from };
         }
-        if (dateTo) {
-          const to = new Date(dateTo);
-          to.setHours(23, 59, 59, 999);
+        if (to) {
           filter.submittedAt = { ...filter.submittedAt, $lt: to };
         }
         break;
@@ -434,7 +591,7 @@ router.get('/admin/filter', async (req, res) => {
     const anonymousCount = await Complaint.countDocuments({ ...filter, submissionType: 'Anonymous' });
 
     // Escalated cases
-    const escalatedCount = await Complaint.countDocuments({ ...filter, involvesSeniorManagement: true });
+    const escalatedCount = await Complaint.countDocuments({ ...filter, escalateToCIABOC: true });
 
     res.status(200).json({
       success: true,
@@ -510,17 +667,17 @@ router.get('/admin/report/pdf', async (req, res) => {
         break;
       }
       case 'escalated': {
-        filter.involvesSeniorManagement = true;
+        filter.escalateToCIABOC = true;
         break;
       }
       case 'custom': {
-        if (dateFrom) {
-          const from = new Date(dateFrom);
+        const from = parseDateInput(dateFrom);
+        const to = parseDateInput(dateTo, true);
+
+        if (from) {
           filter.submittedAt = { $gte: from };
         }
-        if (dateTo) {
-          const to = new Date(dateTo);
-          to.setHours(23, 59, 59, 999);
+        if (to) {
           filter.submittedAt = { ...filter.submittedAt, $lt: to };
         }
         break;
@@ -535,7 +692,7 @@ router.get('/admin/report/pdf', async (req, res) => {
     const totalComplaints = complaints.length;
     const anonymousCount = complaints.filter(c => c.submissionType === 'Anonymous').length;
     const namedCount = complaints.filter(c => c.submissionType === 'Named').length;
-    const escalatedCount = complaints.filter(c => c.involvesSeniorManagement === true).length;
+    const escalatedCount = complaints.filter(c => c.escalateToCIABOC === true).length;
     
     // Status breakdown
     const statusCounts = {};
@@ -618,34 +775,51 @@ router.get('/admin/report/pdf', async (req, res) => {
     
     // Table headers
     const tableTop = doc.y;
+    const columns = [
+      { x: 50, width: 80, label: 'CRN' },
+      { x: 130, width: 180, label: 'Description' },
+      { x: 320, width: 120, label: 'Category' },
+      { x: 450, width: 80, label: 'Status' },
+      { x: 535, width: 80, label: 'Date' }
+    ];
+
     doc.fontSize(10);
-    doc.text('CRN', 50, tableTop, { width: 80 });
-    doc.text('Title', 130, tableTop, { width: 150 });
-    doc.text('Category', 280, tableTop, { width: 120 });
-    doc.text('Status', 400, tableTop, { width: 80 });
-    doc.text('Date', 480, tableTop, { width: 80 });
-    
-    // Table content
-    let yPosition = tableTop + 20;
-    complaints.slice(0, 50).forEach((complaint, index) => { // Limit to 50 records for PDF
-      if (yPosition > 750) { // Start new page if needed
+    columns.forEach((column) => {
+      doc.text(column.label, column.x, tableTop, { width: column.width, align: 'left' });
+    });
+
+    let yPosition = tableTop + 18;
+    doc.fontSize(9);
+    complaints.slice(0, 50).forEach((complaint) => {
+      if (yPosition > 760) {
         doc.addPage();
         yPosition = 50;
       }
-      
-      const truncatedTitle = complaint.description.length > 40
-        ? complaint.description.substring(0, 40) + '...'
-        : complaint.description;
 
-      doc.text(complaint.crn, 50, yPosition, { width: 80 });
-      doc.text(truncatedTitle, 130, yPosition, { width: 150 });
-      doc.text(complaint.complaintCategory.substring(0, 20), 280, yPosition, { width: 120 });
-      doc.text(complaint.status, 400, yPosition, { width: 80 });
-      doc.text(new Date(complaint.submittedAt).toLocaleDateString(), 480, yPosition, { width: 80 });
-      
-      yPosition += 15;
+      const cells = [
+        complaint.crn || 'N/A',
+        complaint.description || 'No description provided',
+        complaint.complaintCategory || 'Uncategorized',
+        complaint.status || 'Pending',
+        new Date(complaint.submittedAt).toLocaleDateString('en-GB')
+      ];
+
+      let rowHeight = 14;
+      cells.forEach((cell, index) => {
+        const column = columns[index];
+        doc.y = yPosition;
+        doc.text(String(cell), column.x, yPosition, {
+          width: column.width,
+          align: 'left',
+          lineGap: 2
+        });
+        rowHeight = Math.max(rowHeight, doc.y - yPosition + 4);
+        doc.y = yPosition;
+      });
+
+      yPosition += rowHeight;
     });
-    
+
     // Finalize PDF
     doc.end();
     
@@ -690,7 +864,7 @@ router.get('/admin/stats', async (req, res) => {
     const anonymousCount = await Complaint.countDocuments({ submissionType: 'Anonymous' });
 
     // Escalated cases
-    const escalatedCount = await Complaint.countDocuments({ involvesSeniorManagement: true });
+    const escalatedCount = await Complaint.countDocuments({ escalateToCIABOC: true });
 
     // Breakdown by status
     const byStatus = await Complaint.aggregate([

@@ -1,7 +1,14 @@
 const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
-require('dotenv').config();
+require('dotenv').config({ path: '../server/.env' });
+
+console.log('MongoDB URI from env:', process.env.MONGODB_URI ? 'SET' : 'NOT SET');
+if (process.env.MONGODB_URI) {
+  console.log('URI starts with:', process.env.MONGODB_URI.substring(0, 20) + '...');
+}
+
+const { verifyEmailTransporter } = require('./utils/emailService');
 
 const app = express();
 
@@ -52,7 +59,9 @@ app.use((err, req, res, next) => {
 
 // Start server
 const PORT = process.env.PORT || 5000;
-connectDB().then(() => {
+connectDB().then(async () => {
+  await verifyEmailTransporter();
+
   app.listen(PORT, () => {
     console.log(`✓ Server running on port ${PORT}`);
     console.log(`✓ Access the server at http://localhost:${PORT}`);

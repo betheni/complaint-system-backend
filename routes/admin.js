@@ -9,9 +9,10 @@ const { protect, authorize, generateToken } = require('../middleware/auth');
 router.post('/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
+    const normalizedEmail = String(email || '').trim().toLowerCase();
 
     // Validation
-    if (!email || !password) {
+    if (!normalizedEmail || !password) {
       return res.status(400).json({
         success: false,
         message: 'Email and password are required'
@@ -19,7 +20,7 @@ router.post('/auth/login', async (req, res) => {
     }
 
     // Find user by email (works for both Admin and User roles)
-    const user = await Admin.findOne({ email }).select('+password');
+    const user = await Admin.findOne({ email: normalizedEmail }).select('+password');
     if (!user) {
       return res.status(401).json({
         success: false,
@@ -86,8 +87,10 @@ router.post('/login', async (req, res) => {
       });
     }
 
+    const normalizedEmail = String(email || '').trim().toLowerCase();
+
     // Find user by email
-    const admin = await Admin.findOne({ email }).select('+password');
+    const admin = await Admin.findOne({ email: normalizedEmail }).select('+password');
     if (!admin) {
       return res.status(401).json({
         success: false,

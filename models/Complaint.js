@@ -1,5 +1,14 @@
 const mongoose = require('mongoose');
 
+// ========== SUB-SCHEMA FOR SUBJECTS ==========
+const subjectSchema = new mongoose.Schema({
+  name: { type: String, trim: true, default: null },
+  role: { type: String, trim: true, default: null },          // frontend "designation"
+  organisation: { type: String, trim: true, default: null }, 
+  relationship: { type: String, trim: true, default: null }
+});
+
+// ========== MAIN COMPLAINT SCHEMA ==========
 const complaintSchema = new mongoose.Schema({
   // ============= SECTION 1: REPORTER INFORMATION =============
   submissionType: {
@@ -10,34 +19,27 @@ const complaintSchema = new mongoose.Schema({
   
   reporterCategory: {
     type: String,
-    enum: ['Employee', 'Vendor', 'Supplier', 'Contractor', 'Customer', 'Shareholder', 'Investor', 'Public', 'Other'],
+    enum: [
+      'Employee — SLT',
+      'Employee — Mobitel',
+      'Employee — SLTS',
+      'Vendor',
+      'Supplier',
+      'Contractor',
+      'Customer',
+      'Shareholder',
+      'Investor',
+      'General Public',
+      'Other'
+    ],
     required: [true, 'Reporter category is required']
   },
 
   // Reporter personal details (disabled for anonymous)
-  fullName: {
-    type: String,
-    trim: true,
-    default: null
-  },
-
-  employeeId: {
-    type: String,
-    trim: true,
-    default: null
-  },
-
-  division: {
-    type: String,
-    trim: true,
-    default: null
-  },
-
-  designation: {
-    type: String,
-    trim: true,
-    default: null
-  },
+  fullName: { type: String, trim: true, default: null },
+  employeeId: { type: String, trim: true, default: null },
+  division: { type: String, trim: true, default: null },
+  designation: { type: String, trim: true, default: null },
 
   email: {
     type: String,
@@ -47,15 +49,11 @@ const complaintSchema = new mongoose.Schema({
     default: null
   },
 
-  telephone: {
-    type: String,
-    trim: true,
-    default: null
-  },
+  telephone: { type: String, trim: true, default: null },
 
   preferredContactMethod: {
     type: String,
-    enum: ['Email', 'Telephone', 'No Contact'],
+    enum: ['Email', 'Phone', 'No contact preferred'],
     default: 'No Contact'
   },
 
@@ -79,7 +77,7 @@ const complaintSchema = new mongoose.Schema({
 
   frequency: {
     type: String,
-    enum: ['Once', 'Twice', 'Multiple times', 'Ongoing'],
+    enum: ['One-time incident', 'Repeated – periodic', 'Ongoing – continuous', 'Unknown'],
     required: [true, 'Frequency is required']
   },
 
@@ -92,6 +90,7 @@ const complaintSchema = new mongoose.Schema({
 
   awarenessSource: {
     type: String,
+    enum: ['Direct witness', 'Informed by another party', 'Discovered through documents or records', 'Other'],
     required: [true, 'Awareness source is required'],
     trim: true
   },
@@ -105,45 +104,24 @@ const complaintSchema = new mongoose.Schema({
   previousOutcome: {
     type: String,
     trim: true,
-    default: null // Required only if previouslyReported = 'Yes'
+    default: null
   },
 
   // ============= SECTION 3: SUBJECT INFORMATION =============
-  subjects: [{
-    name: {
-      type: String,
-      trim: true,
-      default: null
-    },
-    role: {
-      type: String,
-      trim: true,
-      default: null
-    },
-    organisation: {
-      type: String,
-      trim: true,
-      default: null
-    },
-    relationship: {
-      type: String,
-      trim: true,
-      default: null
-    }
-  }],
+  subjects: [subjectSchema],
 
   involvesSeniorManagement: {
-    type: Boolean,
+    type: String,
+    enum: ['Yes', 'No', 'Unsure'],
     required: [true, 'Please indicate if senior management is involved']
   },
 
   seniorPersonnelNames: {
     type: String,
     trim: true,
-    default: null // Required only if involvesSeniorManagement = true
+    default: null
   },
 
-  // System flag for CIABOC escalation
   escalateToCIABOC: {
     type: Boolean,
     default: false
@@ -166,10 +144,7 @@ const complaintSchema = new mongoose.Schema({
     storagePath: String,
     fileSize: Number,
     fileType: String,
-    uploadedAt: {
-      type: Date,
-      default: Date.now
-    }
+    uploadedAt: { type: Date, default: Date.now }
   }],
 
   witnessNames: {
@@ -201,14 +176,13 @@ const complaintSchema = new mongoose.Schema({
   },
 
   // ============= SYSTEM-GENERATED FIELDS =============
-  // CRN (Complaint Reference Number) - Format: IAU-YYYY-NNNNNN
   crn: {
     type: String,
     unique: true,
-    sparse: true
+    sparse: true,
+    match: [/^IAU-\d{4}-\d{6}$/, 'Please provide a valid CRN in format IAU-YYYY-NNNNNN']
   },
 
-  // Status tracking
   status: {
     type: String,
     enum: ['Submitted', 'Under Review', 'Investigation', 'Closed'],
@@ -220,18 +194,16 @@ const complaintSchema = new mongoose.Schema({
     default: null
   },
 
-  // Timestamps
-submittedAt: {
-  type: Date,
-  default: Date.now
-},
+  submittedAt: {
+    type: Date,
+    default: Date.now
+  },
 
   updatedAt: {
     type: Date,
     default: Date.now
   },
 
-  // Data retention tracking (7-year retention policy)
   scheduledDeletionDate: {
     type: Date,
     default: function() {
@@ -241,22 +213,21 @@ submittedAt: {
     }
   },
 
-  // IP address for audit trail (optional)
   submissionIpAddress: {
     type: String,
     default: null
   }
-});
+}, { timestamps: { createdAt: false, updatedAt: false } });
 
-// Middleware: handle timestamps + CIABOC flag
-complaintSchema.pre('save', function () {
+// ========== MIDDLEWARE ==========
+complaintSchema.pre('save', function() {
   this.updatedAt = Date.now();
-
-  if (this.involvesSeniorManagement === true) {
+  if (this.involvesSeniorManagement === 'Yes') {
     this.escalateToCIABOC = true;
   }
 });
-// Index for common queries
+
+// ========== INDEXES ==========
 complaintSchema.index({ submissionType: 1 });
 complaintSchema.index({ submittedAt: -1 });
 complaintSchema.index({ escalateToCIABOC: 1 });
